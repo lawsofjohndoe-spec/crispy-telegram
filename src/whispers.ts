@@ -2,13 +2,15 @@ import type { Pool } from "pg";
 import { hashWhisperToken } from "./security.js";
 
 export type AdminBotKind = "primary" | "admin";
+export type WhisperRecipientMode = "username" | "anyone";
 
 export interface NewWhisper {
   token: string;
   senderId: string;
   senderUsername?: string | null;
   recipientId: string | null;
-  recipientUsername: string;
+  recipientUsername: string | null;
+  recipientMode?: WhisperRecipientMode;
   secret: string;
 }
 
@@ -23,7 +25,7 @@ export interface SelectedWhisper {
   senderId: string;
   senderUsername: string | null;
   recipientId: string | null;
-  recipientUsername: string;
+  recipientUsername: string | null;
   secret: string;
   createdAt: Date;
   expiresAt: Date;
@@ -34,7 +36,7 @@ export interface RevealedWhisper {
   secret: string;
   createdAt: Date;
   expiresAt: Date;
-  recipientUsername: string;
+  recipientUsername: string | null;
   inlineMessageId: string | null;
   adminChatId: string | null;
   adminMessageId: number | null;
@@ -278,14 +280,24 @@ export async function rememberWhisperRecipient(
 }
 
 export async function createWhisper(pool: Pool, whisper: NewWhisper): Promise<StoredWhisper> {
+  const recipientMode = whisper.recipientMode ?? (
+    whisper.recipientUsername === null ? "anyone" : "username"
+  );
+  if (
+    (recipientMode === "username" && !whisper.recipientUsername) ||
+    (recipientMode === "anyone" && whisper.recipientUsername !== null)
+  ) {
+    throw new Error("Whisper recipient mode does not match recipient username");
+  }
   const result = await pool.query<{
     id: string;
     created_at: Date;
     expires_at: Date;
   }>(
     `INSERT INTO whispers
-       (token_hash, sender_id, sender_username, recipient_id, recipient_username, secret, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + INTERVAL '15 minutes')
+       (token_hash, sender_id, sender_username, recipient_id, recipient_username,
+        recipient_mode, secret, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + INTERVAL '15 minutes')
      RETURNING id::text, created_at, expires_at`,
     [
       hashWhisperToken(whisper.token),
@@ -293,6 +305,7 @@ export async function createWhisper(pool: Pool, whisper: NewWhisper): Promise<St
       whisper.senderUsername ?? null,
       whisper.recipientId,
       whisper.recipientUsername,
+      recipientMode,
       whisper.secret,
     ],
   );
@@ -316,6 +329,7 @@ export async function getWhisperDraft(
     `SELECT id::text, recipient_username
      FROM whispers
      WHERE token_hash = $1 AND sender_id = $2
+       AND recipient_mode = 'username'
        AND selected_at IS NULL AND expires_at > clock_timestamp()`,
     [hashWhisperToken(token), senderId],
   );
@@ -347,7 +361,7 @@ export async function activateWhisper(
     sender_id: string;
     sender_username: string | null;
     recipient_id: string | null;
-    recipient_username: string;
+    recipient_username: string | null;
     secret: string;
     created_at: Date;
     expires_at: Date;
@@ -402,26 +416,42 @@ export async function activateWhisperByToken(
     sender_id: string;
     sender_username: string | null;
     recipient_id: string | null;
-    recipient_username: string;
+    recipient_username: string | null;
     secret: string;
     created_at: Date;
     expires_at: Date;
   }>(
     `WITH activated AS (
        UPDATE whispers
-       SET created_at = clock_timestamp(),
-           expires_at = clock_timestamp() + INTERVAL '24 hours',
-           selected_at = clock_timestamp()
+       SET created_at = CASE
+             WHEN selected_at IS NULL THEN clock_timestamp()
+             ELSE created_at
+           END,
+           expires_at = CASE
+             WHEN selected_at IS NULL THEN clock_timestamp() + INTERVAL '24 hours'
+             ELSE expires_at
+           END,
+           selected_at = COALESCE(selected_at, clock_timestamp()),
+           recipient_id = COALESCE(recipient_id, $2)
        WHERE token_hash = $1
          AND (
            recipient_id = $2
            OR (
              recipient_id IS NULL
-             AND $3::text IS NOT NULL
-             AND lower(recipient_username) = lower($3)
+             AND (
+               recipient_mode = 'anyone'
+               OR (
+                 recipient_mode = 'username'
+                 AND $3::text IS NOT NULL
+                 AND lower(recipient_username) = lower($3)
+               )
+             )
            )
          )
-         AND selected_at IS NULL
+         AND (
+           selected_at IS NULL
+           OR (recipient_mode = 'anyone' AND recipient_id IS NULL)
+         )
          AND expires_at > clock_timestamp()
        RETURNING id, sender_id, sender_username, recipient_id, recipient_username,
                  secret, created_at, expires_at
@@ -496,7 +526,7 @@ export async function claimAdminCopy(
     sender_id: string;
     sender_username: string | null;
     recipient_id: string | null;
-    recipient_username: string;
+    recipient_username: string | null;
     secret: string;
     created_at: Date;
     expires_at: Date;
@@ -540,7 +570,7 @@ export async function claimAdminCopyByToken(
     sender_id: string;
     sender_username: string | null;
     recipient_id: string | null;
-    recipient_username: string;
+    recipient_username: string | null;
     secret: string;
     created_at: Date;
     expires_at: Date;
@@ -600,7 +630,7 @@ export async function consumeWhisper(
     secret: string;
     created_at: Date;
     expires_at: Date;
-    recipient_username: string;
+    recipient_username: string | null;
     inline_message_id: string | null;
     admin_chat_id: string | null;
     admin_message_id: number | null;
@@ -614,8 +644,14 @@ export async function consumeWhisper(
            recipient_id = $2
            OR (
              recipient_id IS NULL
-             AND $4::text IS NOT NULL
-             AND lower(recipient_username) = lower($4)
+             AND (
+               recipient_mode = 'anyone'
+               OR (
+                 recipient_mode = 'username'
+                 AND $4::text IS NOT NULL
+                 AND lower(recipient_username) = lower($4)
+               )
+             )
            )
          )
          AND expires_at > clock_timestamp()
@@ -669,9 +705,10 @@ export async function getWhisperRevealFailure(
 ): Promise<"username_mismatch" | "claimed_by_another_account" | null> {
   const result = await pool.query<{
     recipient_id: string | null;
-    recipient_username: string;
+    recipient_username: string | null;
+    recipient_mode: WhisperRecipientMode;
   }>(
-    `SELECT recipient_id::text, recipient_username
+    `SELECT recipient_id::text, recipient_username, recipient_mode
      FROM whispers
      WHERE token_hash = $1
        AND expires_at > clock_timestamp()`,
@@ -685,9 +722,10 @@ export async function getWhisperRevealFailure(
     return "claimed_by_another_account";
   }
   if (
+    whisper.recipient_mode === "username" &&
     whisper.recipient_id === null &&
     (recipientUsername === null ||
-      whisper.recipient_username.toLowerCase() !== recipientUsername.toLowerCase())
+      whisper.recipient_username?.toLowerCase() !== recipientUsername.toLowerCase())
   ) {
     return "username_mismatch";
   }

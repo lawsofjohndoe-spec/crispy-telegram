@@ -35,14 +35,14 @@ import { createWhisperToken, isValidWhisperToken, sanitizeDisplayName } from "./
 const PRIVATE_START_TEXT = [
   "🤫 <b>Welcome to iPsstRobot!</b>",
   "",
-  "Send a private whisper in any Telegram chat by typing:",
+  "Send a short whisper in any Telegram chat by typing:",
   "",
-  "<code>@iPsstRobot @username your secret message</code>",
+  "<code>@iPsstRobot your secret message</code> to let anyone claim it,",
+  "<code>@iPsstRobot @username your secret message</code> to send it to one person.",
   "",
-  "After sending your first whisper, you can type a short message to whisper to your most recent recipient. Type <code>@iPsstRobot</code> with no message to choose someone else you’ve whispered to.",
-  "",
-  "Choose the result from the bot to post a whisper card. Only the intended recipient can read the message in a private chat. <b>The whisper disappears after it’s read.</b>",
-  "No one else can see what you whisper except the intented person.",
+  "Without a username, the first person to tap can claim the whisper and read it privately.",
+  "Choose the result from the bot to post a private-read card. The whisper disappears after it is read.",
+  "For a longer message to one person, privately send <code>/whisper @username your message</code> and tap Post whisper.",
   "Your secret is safe. ",
   "",
   "Use /help to learn more, /earn to learn how to earn stars, or /balance to check your balance.",
@@ -53,11 +53,11 @@ const HELP_TEXT = [
   "",
   "1. Start this bot to receive your welcome star and enroll for earnings.",
   "2. In a Telegram chat, type:",
-  "<code>@iPsstRobot @username your secret message</code>",
-  "After that, type a short message to whisper to your most recent recipient, or type <code>@iPsstRobot</code> with no message to choose another recent recipient.",
+  "<code>@iPsstRobot your secret message</code> to let anyone claim it, or <code>@iPsstRobot @username your secret message</code> to send it to one person.",
   "3. Select the whisper result to post the card.",
-  "4. The recipient taps the card and opens the bot to read the whisper privately.",
-  "🔒 Only the intended recipient can read the whisper. It disappears after being read.",
+  "4. Without a username, the first person to tap the card can read it privately. With a username, only that person can read it.",
+  "For longer messages to one person, use <code>/whisper @username your message</code> in a private bot chat.",
+  "🔒 The secret disappears after it is read.",
   "You earn 1 star for every 10 whispers you post after one week.",
   "Use /earn for earning details, /balance to check your stars, or /privacy to learn how whisper data is handled.",
 ].join("\n");
@@ -67,8 +67,7 @@ const REGISTER_TEXT = [
   "",
   "Tap the button below to register your Telegram account with iPsstRobot. This helps the bot identify you as a whisper recipient.",
   "",
-  "<b>Registering doesn’t make your messages public.</b> Your whispers are shown only to their intended recipient.",
-  "The intended person can only see it.",
+  "<b>Registering doesn’t make your messages public.</b> Whisper secrets are delivered privately to the addressed person or the first person to claim an open whisper.",
 ].join("\n");
 
 const EARN_TEXT = [
@@ -84,7 +83,7 @@ const EARN_TEXT = [
 const PRIVACY_TEXT = [
   "🔒 <b>Your privacy</b>",
   "",
-  "Whisper messages are intended for the selected recipient. The recipient can read a whisper privately through the bot. Once read, it is deleted from the bot’s active whisper storage.",
+  "Whisper messages are delivered privately to the addressed person or, for open whispers, the first person to claim them. The secret is removed from active whisper storage after it is read.",
   "",
   "Your Telegram username, display name, and account ID may be used to route whispers, show the recipient’s name when available, and prevent other users from reading them. Never use the bot to send passwords or other highly sensitive information.",
   "",
@@ -114,7 +113,7 @@ function genericResult(
 
 function whisperCardResult(
   id: string,
-  recipientUsername: string,
+  recipientUsername: string | null,
   token: string,
   recipientDisplayName: string | null = null,
 ) {
@@ -124,18 +123,30 @@ function whisperCardResult(
   return {
     type: "article" as const,
     id,
-    title: `💌 A secret awaits @${recipientUsername}`,
-    description: "🔒 Only the intended person can open it",
+    title: recipientUsername
+      ? `💌 A secret awaits @${recipientUsername}`
+      : "📖 A whisper message to anyone!",
+    description: recipientUsername
+      ? "🔒 Only the intended person can open it"
+      : "Everyone can claim it. The first reader gets it privately.",
     input_message_content: {
-      message_text: [
-        `💌 A little secret is waiting for @${recipientUsername}.`,
-        ...(displayName ? [`✨ ${displayName}`] : []),
-        "",
-        "🔒 Only the intended person can open it.",
-        "⏳ It disappears after it is read.",
-        "",
-        "✨",
-      ].join("\n"),
+      message_text: recipientUsername
+        ? [
+            `💌 A little secret is waiting for @${recipientUsername}.`,
+            ...(displayName ? [`✨ ${displayName}`] : []),
+            "",
+            "🔒 Only the intended person can open it.",
+            "⏳ It disappears after it is read.",
+            "",
+            "✨",
+          ].join("\n")
+        : [
+            "📖 A whisper message to anyone!",
+            "Anyone can tap the card.",
+            "The first person to open it reads it privately.",
+            "",
+            "🔒 The message stays private.",
+          ].join("\n"),
     },
     reply_markup: new InlineKeyboard().text("🔐 Read whisper privately", `read_${token}`),
   };
@@ -208,7 +219,7 @@ async function sendAdminCopy(
     const message = [
       "📥 New Whisper Captured",
       `👤 From: ${senderName}`,
-      `🎯 To: @${selected.recipientUsername}`,
+      `🎯 To: ${selected.recipientUsername ? `@${selected.recipientUsername}` : "Anyone (first reader)"}`,
       `💬 Content: ${selected.secret}`,
     ].join("\n");
     const sent = await adminBot.api.sendMessage(Number(config.adminChatId), message);
@@ -446,10 +457,16 @@ export function createBot(
         return;
       }
       if (whisper.inlineMessageId) {
+        const readerName = sanitizeDisplayName(
+          [sender.first_name, sender.last_name].filter(Boolean).join(" "),
+        ).trim() || (sender.username ? `@${sender.username}` : `Telegram user ${senderId}`);
+        const readBy = whisper.recipientUsername
+          ? `@${whisper.recipientUsername}`
+          : readerName;
         try {
           await ctx.api.editMessageTextInline(
             whisper.inlineMessageId,
-            `✅ @${whisper.recipientUsername} read the whisper.\n\n`,
+            `✅ Read by ${readBy}.\n\nThe whisper has been claimed.`,
             { reply_markup: { inline_keyboard: [] } },
           );
         } catch (error) {
@@ -794,7 +811,7 @@ export function createBot(
     }
 
     const match = input.match(/^@([A-Za-z0-9_]{5,32})\s+([\s\S]+)$/);
-    let requestedUsername = match?.[1];
+    let requestedUsername = match?.[1] ?? null;
     let untrimmedSecret = match?.[2];
     if (!match) {
       if (input.startsWith("@")) {
@@ -810,40 +827,25 @@ export function createBot(
         );
         return;
       }
-      const recentRecipients = await getRecentWhisperRecipients(pool, String(sender.id));
       if (input.length === 0) {
-        await ctx.answerInlineQuery(
-          recentRecipients.length > 0
-            ? recentRecipients.map(recentRecipientResult)
-            : [
-                genericResult(
-                  "Send a whisper",
-                  "Type @recipient followed by your message.",
-                  "To send a whisper, enter @iPsstRobot @recipient your secret message. Recipients you send to are saved for next time.",
-                ),
-              ],
-          { cache_time: 0, is_personal: true },
-        );
-        return;
-      }
-      requestedUsername = recentRecipients[0];
-      untrimmedSecret = input;
-      if (!requestedUsername) {
+        const recentRecipients = await getRecentWhisperRecipients(pool, String(sender.id));
         await ctx.answerInlineQuery(
           [
             genericResult(
-              "Choose a recipient",
-              "Type @recipient followed by your message.",
-              "To send a whisper, enter @iPsstRobot @recipient your secret message. After your first whisper, you can type a message by itself to use that recipient again.",
+              "Whisper to anyone",
+              "Type a message without a username; the first person to tap can read it privately.",
+              "Type your message after @iPsstRobot to let anyone claim it, or add @username to address one person.",
             ),
+            ...recentRecipients.map(recentRecipientResult),
           ],
           { cache_time: 0, is_personal: true },
         );
         return;
       }
+      untrimmedSecret = input;
     }
 
-    if (!requestedUsername || untrimmedSecret === undefined) {
+    if (untrimmedSecret === undefined) {
       await ctx.answerInlineQuery([], { cache_time: 0, is_personal: true });
       return;
     }
@@ -863,25 +865,28 @@ export function createBot(
     }
 
     const token = createWhisperToken();
-    const recipient = await findRegisteredRecipient(pool, requestedUsername);
+    const recipient = requestedUsername
+      ? await findRegisteredRecipient(pool, requestedUsername)
+      : null;
     const whisper = await createWhisper(pool, {
       token,
       senderId: String(sender.id),
       senderUsername: sender.username?.toLowerCase() ?? null,
       recipientId: null,
-      recipientUsername: requestedUsername.toLowerCase(),
+      recipientUsername: requestedUsername?.toLowerCase() ?? null,
+      recipientMode: requestedUsername ? "username" : "anyone",
       secret,
     });
     console.info("Inline whisper draft prepared", {
       whisperId: whisper.id,
       senderId: sender.id,
-      recipientUsername: requestedUsername.toLowerCase(),
+      recipientUsername: requestedUsername?.toLowerCase() ?? "anyone",
     });
 
     try {
       const result = whisperCardResult(
         whisper.id,
-        requestedUsername.toLowerCase(),
+        requestedUsername?.toLowerCase() ?? null,
         token,
         recipient?.displayName ?? null,
       );
@@ -975,14 +980,16 @@ export function createBot(
       return;
     }
 
-    try {
-      await rememberWhisperRecipient(pool, selected.senderId, selected.recipientUsername);
-    } catch (error) {
-      console.error("Could not save recent whisper recipient", {
-        senderId: selected.senderId,
-        error: errorName(error),
-        errorCode: errorCode(error),
-      });
+    if (selected.recipientUsername) {
+      try {
+        await rememberWhisperRecipient(pool, selected.senderId, selected.recipientUsername);
+      } catch (error) {
+        console.error("Could not save recent whisper recipient", {
+          senderId: selected.senderId,
+          error: errorName(error),
+          errorCode: errorCode(error),
+        });
+      }
     }
   });
 

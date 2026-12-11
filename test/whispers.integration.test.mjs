@@ -79,6 +79,10 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
       new URL("../migrations/011_store_display_name.sql", import.meta.url),
       "utf8",
     );
+    const anyoneWhispersMigration = await readFile(
+      new URL("../migrations/012_allow_anyone_whispers.sql", import.meta.url),
+      "utf8",
+    );
     await pool.query(initialMigration);
     await pool.query(recipientMigration);
     await pool.query(adminBotMigration);
@@ -90,6 +94,7 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
     await pool.query(whisperStarsMigration);
     await pool.query(recentRecipientsMigration);
     await pool.query(displayNameMigration);
+    await pool.query(anyoneWhispersMigration);
 
     for (let recipient = 1; recipient <= 11; recipient += 1) {
       await rememberWhisperRecipient(pool, "606", `recipient${recipient}`);
@@ -188,6 +193,33 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
       firstTime.id,
     ]);
     assert.equal(claimed.rows[0]?.recipient_id, "404");
+
+    const anyoneToken = createWhisperToken();
+    const anyoneWhisper = await createWhisper(pool, {
+      token: anyoneToken,
+      senderId: "101",
+      recipientId: null,
+      recipientUsername: null,
+      recipientMode: "anyone",
+      secret: "first reader only",
+    });
+    await activateWhisper(pool, anyoneWhisper.id, "101", "inline-anyone");
+    const publicClaims = await Promise.all([
+      activateWhisperByToken(pool, anyoneToken, "808", null),
+      activateWhisperByToken(pool, anyoneToken, "809", null),
+    ]);
+    assert.equal(publicClaims.filter(Boolean).length, 1);
+    const winningClaim = publicClaims.find(Boolean);
+    const winningReaderId = winningClaim?.recipientId;
+    assert.ok(winningReaderId === "808" || winningReaderId === "809");
+    const losingReaderId = winningReaderId === "808" ? "809" : "808";
+    assert.equal(
+      await getWhisperRevealFailure(pool, anyoneToken, losingReaderId, null),
+      "claimed_by_another_account",
+    );
+    const publicReveal = await consumeWhisper(pool, anyoneToken, winningReaderId, null, 0);
+    assert.equal(publicReveal?.secret, "first reader only");
+    assert.equal(publicReveal?.recipientUsername, null);
 
     const callbackFallbackToken = createWhisperToken();
     const callbackFallback = await createWhisper(pool, {
