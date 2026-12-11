@@ -440,7 +440,7 @@ export function createBot(
         try {
           await ctx.api.editMessageTextInline(
             whisper.inlineMessageId,
-            `✅ @${whisper.recipientUsername} read the whisper.\n\n✨ Keep using our bot to earn stars`,
+            `✅ @${whisper.recipientUsername} read the whisper.\n\n`,
             { reply_markup: { inline_keyboard: [] } },
           );
         } catch (error) {
