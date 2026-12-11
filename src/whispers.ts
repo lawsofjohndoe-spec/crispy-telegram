@@ -350,6 +350,21 @@ export async function saveInlineMessageIdByToken(
   );
 }
 
+export async function getWhisperSecretByteLength(
+  pool: Pool,
+  token: string,
+): Promise<number | null> {
+  const result = await pool.query<{ secret_byte_length: number | null }>(
+    `SELECT octet_length(secret) AS secret_byte_length
+     FROM whispers
+     WHERE token_hash = $1
+       AND secret IS NOT NULL
+       AND expires_at > clock_timestamp()`,
+    [hashWhisperToken(token)],
+  );
+  return result.rows[0]?.secret_byte_length ?? null;
+}
+
 export async function activateWhisper(
   pool: Pool,
   id: string,
@@ -448,10 +463,7 @@ export async function activateWhisperByToken(
              )
            )
          )
-         AND (
-           selected_at IS NULL
-           OR (recipient_mode = 'anyone' AND recipient_id IS NULL)
-         )
+         AND selected_at IS NULL
          AND expires_at > clock_timestamp()
        RETURNING id, sender_id, sender_username, recipient_id, recipient_username,
                  secret, created_at, expires_at

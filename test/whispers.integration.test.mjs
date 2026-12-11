@@ -204,22 +204,46 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
       secret: "first reader only",
     });
     await activateWhisper(pool, anyoneWhisper.id, "101", "inline-anyone");
-    const publicClaims = await Promise.all([
-      activateWhisperByToken(pool, anyoneToken, "808", null),
-      activateWhisperByToken(pool, anyoneToken, "809", null),
+    const publicReveals = await Promise.all([
+      consumeWhisper(pool, anyoneToken, "808", null, 0),
+      consumeWhisper(pool, anyoneToken, "809", null, 0),
     ]);
-    assert.equal(publicClaims.filter(Boolean).length, 1);
-    const winningClaim = publicClaims.find(Boolean);
-    const winningReaderId = winningClaim?.recipientId;
+    assert.equal(publicReveals.filter(Boolean).length, 1);
+    assert.equal(publicReveals.find(Boolean)?.secret, "first reader only");
+    const publicClaim = await pool.query(
+      "SELECT recipient_id::text FROM whispers WHERE id = $1",
+      [anyoneWhisper.id],
+    );
+    const winningReaderId = publicClaim.rows[0]?.recipient_id;
     assert.ok(winningReaderId === "808" || winningReaderId === "809");
     const losingReaderId = winningReaderId === "808" ? "809" : "808";
     assert.equal(
       await getWhisperRevealFailure(pool, anyoneToken, losingReaderId, null),
       "claimed_by_another_account",
     );
-    const publicReveal = await consumeWhisper(pool, anyoneToken, winningReaderId, null, 0);
-    assert.equal(publicReveal?.secret, "first reader only");
-    assert.equal(publicReveal?.recipientUsername, null);
+    assert.equal(publicReveals.find(Boolean)?.recipientUsername, null);
+
+    const anyoneDeepLinkToken = createWhisperToken();
+    const anyoneDeepLink = await createWhisper(pool, {
+      token: anyoneDeepLinkToken,
+      senderId: "101",
+      recipientId: null,
+      recipientUsername: null,
+      recipientMode: "anyone",
+      secret: "first reader from a deep link",
+    });
+    const deepLinkClaim = await activateWhisperByToken(
+      pool,
+      anyoneDeepLinkToken,
+      "810",
+      null,
+    );
+    assert.equal(deepLinkClaim?.id, anyoneDeepLink.id);
+    assert.equal(deepLinkClaim?.recipientId, "810");
+    assert.equal(
+      await activateWhisperByToken(pool, anyoneDeepLinkToken, "811", null),
+      null,
+    );
 
     const callbackFallbackToken = createWhisperToken();
     const callbackFallback = await createWhisper(pool, {

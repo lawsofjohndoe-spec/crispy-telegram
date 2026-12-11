@@ -17,6 +17,7 @@ import {
   getAdminStatus,
   getRecentWhisperRecipients,
   findRegisteredRecipient,
+  getWhisperSecretByteLength,
   getWhisperRevealFailure,
   getWhisperDraft,
   initializeUserOnStart,
@@ -56,6 +57,7 @@ const HELP_TEXT = [
   "<code>@iPsstRobot your secret message</code> to let anyone claim it, or <code>@iPsstRobot @username your secret message</code> to send it to one person.",
   "3. Select the whisper result to post the card.",
   "4. Without a username, the first person to tap the card can read it privately. With a username, only that person can read it.",
+  "Very short whispers open in a Telegram alert; longer whispers open in the bot.",
   "For longer messages to one person, use <code>/whisper @username your message</code> in a private bot chat.",
   "🔒 The secret disappears after it is read.",
   "You earn 1 star for every 10 whispers you post after one week.",
@@ -91,6 +93,8 @@ const PRIVACY_TEXT = [
   "",
 ].join("\n");
 
+const INLINE_ALERT_MAX_BYTES = 180;
+
 function genericResult(
   title: string,
   description: string,
@@ -123,12 +127,10 @@ function whisperCardResult(
   return {
     type: "article" as const,
     id,
-    title: recipientUsername
-      ? `💌 A secret awaits @${recipientUsername}`
-      : "📖 A whisper message to anyone!",
+    title: recipientUsername ? `🤫 For @${recipientUsername}` : "🤫 For anyone",
     description: recipientUsername
-      ? "🔒 Only the intended person can open it"
-      : "Everyone can claim it. The first reader gets it privately.",
+      ? "Private whisper"
+      : "First tap reads privately",
     input_message_content: {
       message_text: recipientUsername
         ? [
@@ -258,6 +260,34 @@ async function sendAdminCopy(
       delivered: false,
       mustRollback: config.adminCopyFailurePolicy === "rollback",
     };
+  }
+}
+
+async function updateReadCard(
+  ctx: Context,
+  whisperId: string,
+  inlineMessageId: string | null,
+  readerName: string,
+): Promise<void> {
+  if (!inlineMessageId) {
+    console.warn("Whisper was read but has no inline message ID to update", { whisperId });
+    return;
+  }
+  try {
+    await ctx.api.editMessageTextInline(
+      inlineMessageId,
+      `✅ Read by ${readerName}.\n\nThe whisper has been claimed.`,
+      { reply_markup: { inline_keyboard: [] } },
+    );
+  } catch (error) {
+    if (!errorDescription(error)?.toLowerCase().includes("message is not modified")) {
+      console.error("Failed to update read status on whisper card", {
+        whisperId,
+        error: errorName(error),
+        errorCode: errorCode(error),
+        description: errorDescription(error),
+      });
+    }
   }
 }
 
@@ -456,34 +486,15 @@ export function createBot(
         await ctx.reply("The whisper could not be delivered. Contact the sender to request a new one.");
         return;
       }
-      if (whisper.inlineMessageId) {
-        const readerName = sanitizeDisplayName(
-          [sender.first_name, sender.last_name].filter(Boolean).join(" "),
-        ).trim() || (sender.username ? `@${sender.username}` : `Telegram user ${senderId}`);
-        const readBy = whisper.recipientUsername
-          ? `@${whisper.recipientUsername}`
-          : readerName;
-        try {
-          await ctx.api.editMessageTextInline(
-            whisper.inlineMessageId,
-            `✅ Read by ${readBy}.\n\nThe whisper has been claimed.`,
-            { reply_markup: { inline_keyboard: [] } },
-          );
-        } catch (error) {
-          if (!errorDescription(error)?.toLowerCase().includes("message is not modified")) {
-            console.error("Failed to update read status on whisper card", {
-              whisperId: whisper.id,
-              error: errorName(error),
-              errorCode: errorCode(error),
-              description: errorDescription(error),
-            });
-          }
-        }
-      } else {
-        console.warn("Whisper was read but has no inline message ID to update", {
-          whisperId: whisper.id,
-        });
-      }
+      const readerName = sanitizeDisplayName(
+        [sender.first_name, sender.last_name].filter(Boolean).join(" "),
+      ).trim() || (sender.username ? `@${sender.username}` : `Telegram user ${senderId}`);
+      await updateReadCard(
+        ctx,
+        whisper.id,
+        whisper.inlineMessageId,
+        whisper.recipientUsername ? `@${whisper.recipientUsername}` : readerName,
+      );
       return;
     }
     await ctx.reply(PRIVATE_START_TEXT, { parse_mode: "HTML" });
@@ -768,7 +779,151 @@ export function createBot(
       });
       return;
     }
-    await saveInlineMessageIdByToken(pool, token, ctx.callbackQuery.inline_message_id);
+    const inlineMessageId = ctx.callbackQuery.inline_message_id;
+    await saveInlineMessageIdByToken(pool, token, inlineMessageId);
+    const secretByteLength = await getWhisperSecretByteLength(pool, token);
+    if (secretByteLength === null) {
+      await ctx.answerCallbackQuery({
+        text: "This whisper has expired or was already read.",
+        show_alert: true,
+      });
+      return;
+    }
+    if (secretByteLength <= INLINE_ALERT_MAX_BYTES) {
+      const recipientId = String(recipient.id);
+      const recipientUsername = recipient.username?.toLowerCase() ?? null;
+      const activated = await activateWhisperByToken(
+        pool,
+        token,
+        recipientId,
+        recipientUsername,
+      );
+      if (activated) {
+        const withinCreationLimit = await allowRateLimitedAction(
+          pool,
+          activated.senderId,
+          "create",
+          5,
+          600,
+        );
+        if (!withinCreationLimit) {
+          await removeWhisper(pool, activated.id);
+          await ctx.answerCallbackQuery({
+            text: "The sender has reached the sending limit. Ask them to send a new whisper later.",
+            show_alert: true,
+          });
+          return;
+        }
+        const adminCopy = await sendAdminCopy(
+          pool,
+          adminBot,
+          config,
+          activated,
+          activated.senderUsername
+            ? `@${activated.senderUsername}`
+            : `Telegram user ${activated.senderId}`,
+        );
+        if (adminCopy.mustRollback) {
+          await removeWhisper(pool, activated.id);
+          await ctx.answerCallbackQuery({
+            text: "This whisper could not be delivered. Ask the sender to send a new one.",
+            show_alert: true,
+          });
+          return;
+        }
+      } else {
+        const pendingAdminCopy = await claimAdminCopyByToken(pool, token);
+        if (pendingAdminCopy) {
+          const adminCopy = await sendAdminCopy(
+            pool,
+            adminBot,
+            config,
+            pendingAdminCopy,
+            pendingAdminCopy.senderUsername
+              ? `@${pendingAdminCopy.senderUsername}`
+              : `Telegram user ${pendingAdminCopy.senderId}`,
+            true,
+          );
+          if (adminCopy.mustRollback) {
+            await removeWhisper(pool, pendingAdminCopy.id);
+            await ctx.answerCallbackQuery({
+              text: "This whisper could not be delivered. Ask the sender to send a new one.",
+              show_alert: true,
+            });
+            return;
+          }
+        }
+      }
+
+      const whisper = await consumeWhisper(
+        pool,
+        token,
+        recipientId,
+        recipientUsername,
+        0,
+      );
+      if (!whisper) {
+        const revealFailure = await getWhisperRevealFailure(
+          pool,
+          token,
+          recipientId,
+          recipientUsername,
+        );
+        await ctx.answerCallbackQuery({
+          text: revealFailure
+            ? "This whisper has already been claimed by someone else."
+            : "This whisper has expired or was already read.",
+          show_alert: true,
+        });
+        return;
+      }
+
+      let popupDelivered = false;
+      try {
+        await ctx.answerCallbackQuery({ text: whisper.secret, show_alert: true });
+        popupDelivered = true;
+      } catch (error) {
+        console.error("Inline whisper popup delivery failed", {
+          whisperId: whisper.id,
+          recipientId,
+          error: errorName(error),
+          errorCode: errorCode(error),
+          description: errorDescription(error),
+        });
+        try {
+          await ctx.api.sendMessage(
+            recipient.id,
+            `They whispered 🤐:\n\n${whisper.secret}`,
+          );
+          popupDelivered = true;
+        } catch (deliveryError) {
+          console.error("Private fallback whisper delivery failed", {
+            whisperId: whisper.id,
+            recipientId,
+            error: errorName(deliveryError),
+            errorCode: errorCode(deliveryError),
+            description: errorDescription(deliveryError),
+          });
+        }
+      }
+      const readerName = sanitizeDisplayName(
+        [recipient.first_name, recipient.last_name].filter(Boolean).join(" "),
+      ).trim() || (recipient.username ? `@${recipient.username}` : `Telegram user ${recipientId}`);
+      await updateReadCard(
+        ctx,
+        whisper.id,
+        inlineMessageId,
+        whisper.recipientUsername ? `@${whisper.recipientUsername}` : readerName,
+      );
+      if (!popupDelivered) {
+        console.error("Whisper was consumed but could not be delivered", {
+          whisperId: whisper.id,
+          recipientId,
+        });
+      }
+      return;
+    }
+
     await ctx.answerCallbackQuery({
       url: `https://t.me/${botUsername}?start=wh_${token}`,
     });
