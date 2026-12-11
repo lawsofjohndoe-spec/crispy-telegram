@@ -16,6 +16,7 @@ import {
   getEarnStatus,
   getAdminStatus,
   getRecentWhisperRecipients,
+  findRegisteredRecipient,
   getWhisperRevealFailure,
   getWhisperDraft,
   initializeUserOnStart,
@@ -85,7 +86,7 @@ const PRIVACY_TEXT = [
   "",
   "Whisper messages are intended for the selected recipient. The recipient can read a whisper privately through the bot. Once read, it is deleted from the bot’s active whisper storage.",
   "",
-  "Your Telegram username and account ID may be used to route whispers and prevent other users from reading them. Never use the bot to send passwords or other highly sensitive information.",
+  "Your Telegram username, display name, and account ID may be used to route whispers, show the recipient’s name when available, and prevent other users from reading them. Never use the bot to send passwords or other highly sensitive information.",
   "",
   "Whisper copies remain in the BOT until Telegram deletion is attempted after 24 hours; deletion is best-effort.",
   "",
@@ -115,20 +116,25 @@ function whisperCardResult(
   id: string,
   recipientUsername: string,
   token: string,
+  recipientDisplayName: string | null = null,
 ) {
+  const displayName = recipientDisplayName
+    ? sanitizeDisplayName(recipientDisplayName).trim()
+    : "";
   return {
     type: "article" as const,
     id,
-    title: `🔐 Private whisper for @${recipientUsername}`,
-    description: "Private read. No one can know your secret whispers.",
+    title: `💌 A secret awaits @${recipientUsername}`,
+    description: "🔒 Only the intended person can open it",
     input_message_content: {
       message_text: [
-        `🔐 A private whisper is waiting for @${recipientUsername}.`,
+        `💌 A little secret is waiting for @${recipientUsername}.`,
+        ...(displayName ? [`✨ ${displayName}`] : []),
         "",
-        `Only @${recipientUsername} can read this whisper.`,
-        "The secret disappears after it is read.",
+        "🔒 Only the intended person can open it.",
+        "⏳ It disappears after it is read.",
         "",
-        "✨ Earn with us!",
+        "✨",
       ].join("\n"),
     },
     reply_markup: new InlineKeyboard().text("🔐 Read whisper privately", `read_${token}`),
@@ -280,6 +286,9 @@ export function createBot(
       pool,
       senderId,
       sender.username?.toLowerCase() ?? null,
+      sanitizeDisplayName(
+        [sender.first_name, sender.last_name].filter(Boolean).join(" "),
+      ).trim() || null,
     );
     if (await claimBotStartNotification(pool, senderId)) {
       const displayName = sender.username
@@ -678,6 +687,9 @@ export function createBot(
           String(sender.id),
           sender.username?.toLowerCase() ?? null,
           true,
+          sanitizeDisplayName(
+            [sender.first_name, sender.last_name].filter(Boolean).join(" "),
+          ).trim() || null,
         );
       } catch (error) {
         console.error("User registration failed", {
@@ -763,8 +775,19 @@ export function createBot(
         );
         return;
       }
+      const registeredRecipient = await findRegisteredRecipient(
+        pool,
+        draft.recipientUsername,
+      );
       await ctx.answerInlineQuery(
-        [whisperCardResult(draft.id, draft.recipientUsername, token)],
+        [
+          whisperCardResult(
+            draft.id,
+            draft.recipientUsername,
+            token,
+            registeredRecipient?.displayName ?? null,
+          ),
+        ],
         { cache_time: 0, is_personal: true },
       );
       return;
@@ -840,6 +863,7 @@ export function createBot(
     }
 
     const token = createWhisperToken();
+    const recipient = await findRegisteredRecipient(pool, requestedUsername);
     const whisper = await createWhisper(pool, {
       token,
       senderId: String(sender.id),
@@ -855,7 +879,12 @@ export function createBot(
     });
 
     try {
-      const result = whisperCardResult(whisper.id, requestedUsername.toLowerCase(), token);
+      const result = whisperCardResult(
+        whisper.id,
+        requestedUsername.toLowerCase(),
+        token,
+        recipient?.displayName ?? null,
+      );
       await ctx.answerInlineQuery([result], { cache_time: 0, is_personal: true });
     } catch (error) {
       await removeWhisper(pool, whisper.id);

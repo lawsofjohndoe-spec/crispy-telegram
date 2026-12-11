@@ -62,6 +62,7 @@ export async function initializeUserOnStart(
   pool: Pool,
   telegramUserId: string,
   username: string | null,
+  displayName: string | null = null,
 ): Promise<StartStarAward> {
   const client = await pool.connect();
   try {
@@ -89,15 +90,17 @@ export async function initializeUserOnStart(
       [telegramUserId],
     );
     const registration = await client.query<{ stars: string }>(
-      `INSERT INTO registrations (telegram_user_id, username, updated_at, enrolled_at, stars)
-       VALUES ($1, $2, clock_timestamp(), clock_timestamp(), CASE WHEN $3 THEN 1 ELSE 0 END)
+      `INSERT INTO registrations
+         (telegram_user_id, username, display_name, updated_at, enrolled_at, stars)
+       VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp(), CASE WHEN $4 THEN 1 ELSE 0 END)
        ON CONFLICT (telegram_user_id) DO UPDATE
        SET username = EXCLUDED.username,
+           display_name = COALESCE(EXCLUDED.display_name, registrations.display_name),
            updated_at = clock_timestamp(),
            enrolled_at = COALESCE(registrations.enrolled_at, clock_timestamp()),
-           stars = registrations.stars + CASE WHEN $3 THEN 1 ELSE 0 END
+           stars = registrations.stars + CASE WHEN $4 THEN 1 ELSE 0 END
        RETURNING stars::text`,
-      [telegramUserId, username, award.rowCount === 1],
+      [telegramUserId, username, displayName, award.rowCount === 1],
     );
     await client.query("COMMIT");
     return {
@@ -171,6 +174,7 @@ export async function registerUser(
   telegramUserId: string,
   username: string | null,
   enroll = false,
+  displayName: string | null = null,
 ): Promise<void> {
   const client = await pool.connect();
   try {
@@ -185,16 +189,18 @@ export async function registerUser(
       );
     }
     await client.query(
-      `INSERT INTO registrations (telegram_user_id, username, updated_at, enrolled_at)
-       VALUES ($1, $2, clock_timestamp(), CASE WHEN $3 THEN clock_timestamp() ELSE NULL END)
+      `INSERT INTO registrations
+         (telegram_user_id, username, display_name, updated_at, enrolled_at)
+       VALUES ($1, $2, $4, clock_timestamp(), CASE WHEN $3 THEN clock_timestamp() ELSE NULL END)
        ON CONFLICT (telegram_user_id) DO UPDATE
        SET username = EXCLUDED.username,
+           display_name = COALESCE(EXCLUDED.display_name, registrations.display_name),
            updated_at = clock_timestamp(),
            enrolled_at = CASE
              WHEN $3 THEN COALESCE(registrations.enrolled_at, clock_timestamp())
              ELSE registrations.enrolled_at
            END`,
-      [telegramUserId, username, enroll],
+      [telegramUserId, username, enroll, displayName],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -208,16 +214,26 @@ export async function registerUser(
 export async function findRegisteredRecipient(
   pool: Pool,
   username: string,
-): Promise<{ telegramUserId: string; username: string } | null> {
-  const result = await pool.query<{ telegram_user_id: string; username: string }>(
-    `SELECT telegram_user_id::text, username
+): Promise<{ telegramUserId: string; username: string; displayName: string | null } | null> {
+  const result = await pool.query<{
+    telegram_user_id: string;
+    username: string;
+    display_name: string | null;
+  }>(
+    `SELECT telegram_user_id::text, username, display_name
      FROM registrations
      WHERE lower(username) = lower($1)
      LIMIT 1`,
     [username],
   );
   const row = result.rows[0];
-  return row ? { telegramUserId: row.telegram_user_id, username: row.username } : null;
+  return row
+    ? {
+        telegramUserId: row.telegram_user_id,
+        username: row.username,
+        displayName: row.display_name,
+      }
+    : null;
 }
 
 export async function getRecentWhisperRecipients(

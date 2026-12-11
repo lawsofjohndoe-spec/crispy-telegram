@@ -13,6 +13,7 @@ import {
   createWhisper,
   getEarnStatus,
   getRecentWhisperRecipients,
+  findRegisteredRecipient,
   getWhisperDraft,
   getWhisperRevealFailure,
   initializeUserOnStart,
@@ -74,6 +75,10 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
       new URL("../migrations/010_recent_whisper_recipients.sql", import.meta.url),
       "utf8",
     );
+    const displayNameMigration = await readFile(
+      new URL("../migrations/011_store_display_name.sql", import.meta.url),
+      "utf8",
+    );
     await pool.query(initialMigration);
     await pool.query(recipientMigration);
     await pool.query(adminBotMigration);
@@ -84,6 +89,7 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
     await pool.query(welcomeStarMigration);
     await pool.query(whisperStarsMigration);
     await pool.query(recentRecipientsMigration);
+    await pool.query(displayNameMigration);
 
     for (let recipient = 1; recipient <= 11; recipient += 1) {
       await rememberWhisperRecipient(pool, "606", `recipient${recipient}`);
@@ -101,14 +107,23 @@ test("authorization, expiration, rereads, and atomic consumption", { skip: !data
     assert.equal(await claimBotStartNotification(pool, "606"), true);
     await markBotStartNotificationSent(pool, "606");
     assert.equal(await claimBotStartNotification(pool, "606"), false);
-    assert.deepEqual(await initializeUserOnStart(pool, "606", "starter606"), {
+    assert.deepEqual(await initializeUserOnStart(pool, "606", "starter606", "Starter Example"), {
       awarded: true,
       starsBalance: 1,
+    });
+    assert.deepEqual(await findRegisteredRecipient(pool, "STARTER606"), {
+      telegramUserId: "606",
+      username: "starter606",
+      displayName: "Starter Example",
     });
     assert.deepEqual(await initializeUserOnStart(pool, "606", "starter606"), {
       awarded: false,
       starsBalance: 1,
     });
+    assert.equal(
+      (await findRegisteredRecipient(pool, "starter606"))?.displayName,
+      "Starter Example",
+    );
     assert.equal((await getEarnStatus(pool, "606")).stars, 1);
     await pool.query(
       "UPDATE registrations SET enrolled_at = clock_timestamp() - INTERVAL '8 days', whispers_sent = 10 WHERE telegram_user_id = $1",
