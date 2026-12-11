@@ -127,30 +127,26 @@ function whisperCardResult(
   return {
     type: "article" as const,
     id,
-    title: recipientUsername ? `🤫 For @${recipientUsername}` : "🤫 For anyone",
+    title: recipientUsername
+      ? `🤫 Whisper for @${recipientUsername}`
+      : "🤫 Whisper for anyone",
     description: recipientUsername
-      ? "Private whisper"
-      : "First tap reads privately",
+      ? "A secret awaits"
+      : "First reader claims it",
     input_message_content: {
       message_text: recipientUsername
         ? [
-            `💌 A little secret is waiting for @${recipientUsername}.`,
+            `🤫 A whisper awaits @${recipientUsername}.`,
             ...(displayName ? [`✨ ${displayName}`] : []),
             "",
-            "🔒 Only the intended person can open it.",
-            "⏳ It disappears after it is read.",
-            "",
-            "✨",
+            "🔒 Just for you.",
           ].join("\n")
         : [
-            "📖 A whisper message to anyone!",
-            "Anyone can tap the card.",
-            "The first person to open it reads it privately.",
-            "",
-            "🔒 The message stays private.",
+            "🤫 A whisper awaits its first reader.",
+            "Tap to claim it privately.",
           ].join("\n"),
     },
-    reply_markup: new InlineKeyboard().text("🔐 Read whisper privately", `read_${token}`),
+    reply_markup: new InlineKeyboard().text("🔐 Read privately", `read_${token}`),
   };
 }
 
