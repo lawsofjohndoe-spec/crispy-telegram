@@ -44,7 +44,7 @@ Keep the bot service to a single running instance for each Telegram polling toke
 ## User flow
 
 1. For a short whisper to anyone, type `@YourBot your secret message` in any chat and select the result. Anyone can tap the card, but the first person to open it claims it and receives the secret privately. To address one person, type `@YourBot @recipient your secret message`. For longer messages, privately send `/whisper @recipient your full message` to the bot, tap **Post whisper**, then choose the chat where you want to share the card. Long whispers require a recipient username. Whispers can be up to 3,500 characters.
-2. Whisper cards never include the secret. Very short messages (up to 180 UTF-8 bytes) appear in Telegram’s in-chat alert when tapped; longer whispers open in the bot. A card for anyone says that the first reader can claim it; a targeted card shows the intended username and, when known, their Telegram display name. After reading, the card changes to show who claimed it. Before posting, the inline result discloses that the configured admin receives a copy of the message.
+2. Whisper cards never include the secret. Very short messages (up to 180 UTF-8 bytes) appear in Telegram’s in-chat alert when tapped; longer whispers open in the bot. A card for anyone says that the first reader can claim it; a targeted card shows the intended username. After reading, the card changes to show the reader’s first name. Before posting, the inline result discloses that the configured admin receives a copy of the message.
 3. For targeted whispers, the bot verifies the recipient's current username and binds their Telegram user ID. For open-to-anyone whispers, the first account to open the link claims it, and other accounts cannot read it. In both cases the bot privately delivers the secret and removes it from active whisper storage.
 
 Use `/help` for instructions, `/earn` to learn how stars are earned, `/balance` to check your stars, `/withdraw <amount>` to check withdrawal requirements, and `/privacy` for privacy details. The first `/start` awards one welcome star and enrolls the account for earnings. The configured admin is notified once when each Telegram account first starts the bot. `/forgetme` and `/admin` remain available but are not listed in the public command menu.
@@ -55,7 +55,7 @@ Telegram bots cannot reliably look up an arbitrary `@username` to a user ID. A t
 
 The bot cannot send an unsolicited private message to a user. The recipient must click the link themselves; Telegram opens the bot in a private chat and may show a Start button. Pressing Start submits the link payload and the bot attempts to verify the username and reveal the whisper.
 
-The public card reveals who claimed a whisper, but never contains its secret. Username matching for targeted whispers, first-reader binding for open whispers, recipient identity, and expiry are enforced in the database. A wrong account is told, "This whisper is not for you."
+The public card reveals who claimed a whisper, but never contains its secret. Username matching for targeted whispers, first-reader binding for open whispers, recipient identity, and expiry are enforced in the database. A wrong account is told, "They didn't whisper you 😏."
 
 ## Earning stars
 

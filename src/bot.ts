@@ -16,7 +16,6 @@ import {
   getEarnStatus,
   getAdminStatus,
   getRecentWhisperRecipients,
-  findRegisteredRecipient,
   getWhisperSecretByteLength,
   getWhisperRevealFailure,
   getWhisperDraft,
@@ -119,11 +118,7 @@ function whisperCardResult(
   id: string,
   recipientUsername: string | null,
   token: string,
-  recipientDisplayName: string | null = null,
 ) {
-  const displayName = recipientDisplayName
-    ? sanitizeDisplayName(recipientDisplayName).trim()
-    : "";
   return {
     type: "article" as const,
     id,
@@ -136,14 +131,14 @@ function whisperCardResult(
     input_message_content: {
       message_text: recipientUsername
         ? [
-            `🤫 A whisper awaits @${recipientUsername}.`,
-            ...(displayName ? [`✨ ${displayName}`] : []),
-            "",
-            "🔒 Just for you.",
+            `A whisper message to @${recipientUsername}.`,
+            "ʕ•ᴥ•ʔ",
+            "Only they can read the message.",
           ].join("\n")
         : [
-            "🤫 A whisper awaits its first reader.",
-            "Tap to claim it privately.",
+            "A whisper message for anyone.",
+            "ʕ•ᴥ•ʔ",
+            "Only the first reader can read it.",
           ].join("\n"),
     },
     reply_markup: new InlineKeyboard().text("🔐 Read privately", `read_${token}`),
@@ -272,7 +267,7 @@ async function updateReadCard(
   try {
     await ctx.api.editMessageTextInline(
       inlineMessageId,
-      `✅ Read by ${readerName}.\n\nThe whisper has been claimed.`,
+      `${readerName} read the whisper.\n(ᴗ˳ᴗ)`,
       { reply_markup: { inline_keyboard: [] } },
     );
   } catch (error) {
@@ -458,11 +453,11 @@ export function createBot(
           sender.username?.toLowerCase() ?? null,
         );
         if (revealFailure === "username_mismatch") {
-          await ctx.reply("This whisper is not for you.");
+          await ctx.reply("They didn't whisper you 😏");
           return;
         }
         if (revealFailure === "claimed_by_another_account") {
-          await ctx.reply("This whisper is not for you.");
+          await ctx.reply("They didn't whisper you 😏");
           return;
         }
         await ctx.reply(
@@ -483,13 +478,13 @@ export function createBot(
         return;
       }
       const readerName = sanitizeDisplayName(
-        [sender.first_name, sender.last_name].filter(Boolean).join(" "),
+        sender.first_name,
       ).trim() || (sender.username ? `@${sender.username}` : `Telegram user ${senderId}`);
       await updateReadCard(
         ctx,
         whisper.id,
         whisper.inlineMessageId,
-        whisper.recipientUsername ? `@${whisper.recipientUsername}` : readerName,
+        readerName,
       );
       return;
     }
@@ -765,7 +760,10 @@ export function createBot(
       recipient.username?.toLowerCase() ?? null,
     );
     if (failure) {
-      await ctx.answerCallbackQuery({ text: "This whisper is not for you.", show_alert: true });
+      await ctx.answerCallbackQuery({
+        text: "They didn't whisper you 😏",
+        show_alert: true,
+      });
       return;
     }
     if (!ctx.callbackQuery.inline_message_id) {
@@ -867,7 +865,7 @@ export function createBot(
         );
         await ctx.answerCallbackQuery({
           text: revealFailure
-            ? "This whisper has already been claimed by someone else."
+            ? "They didn't whisper you 😏"
             : "This whisper has expired or was already read.",
           show_alert: true,
         });
@@ -903,13 +901,13 @@ export function createBot(
         }
       }
       const readerName = sanitizeDisplayName(
-        [recipient.first_name, recipient.last_name].filter(Boolean).join(" "),
+        recipient.first_name,
       ).trim() || (recipient.username ? `@${recipient.username}` : `Telegram user ${recipientId}`);
       await updateReadCard(
         ctx,
         whisper.id,
         inlineMessageId,
-        whisper.recipientUsername ? `@${whisper.recipientUsername}` : readerName,
+        readerName,
       );
       if (!popupDelivered) {
         console.error("Whisper was consumed but could not be delivered", {
@@ -943,17 +941,12 @@ export function createBot(
         );
         return;
       }
-      const registeredRecipient = await findRegisteredRecipient(
-        pool,
-        draft.recipientUsername,
-      );
       await ctx.answerInlineQuery(
         [
           whisperCardResult(
             draft.id,
             draft.recipientUsername,
             token,
-            registeredRecipient?.displayName ?? null,
           ),
         ],
         { cache_time: 0, is_personal: true },
@@ -1016,9 +1009,6 @@ export function createBot(
     }
 
     const token = createWhisperToken();
-    const recipient = requestedUsername
-      ? await findRegisteredRecipient(pool, requestedUsername)
-      : null;
     const whisper = await createWhisper(pool, {
       token,
       senderId: String(sender.id),
@@ -1039,7 +1029,6 @@ export function createBot(
         whisper.id,
         requestedUsername?.toLowerCase() ?? null,
         token,
-        recipient?.displayName ?? null,
       );
       await ctx.answerInlineQuery([result], { cache_time: 0, is_personal: true });
     } catch (error) {
